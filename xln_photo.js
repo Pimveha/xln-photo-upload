@@ -3,8 +3,11 @@
 // (web_xln/test_node.mjs). The numbers match xln_firmware/common/xln_layout.h (checked by
 // the test).
 
-export const W = 400, H = 300, ROW = 50, IMG_BYTES = 15000;
-export const FMT_BW = 0;
+export const W = 400, H = 300, ROW = 50, IMG_BYTES = 15000, GREY_BYTES = 30000;
+export const FMT_BW = 0, FMT_GREY4 = 2;
+// Grey value of each panel level (0 black, 1 dark grey, 2 light grey, 3 white) for dithering;
+// as GREY_LEVELS in tools/xln_images.py.
+export const GREY_LEVELS = [0, 85, 170, 255];
 export const STATUS_BYTES = 8;
 export const NAME_PREFIX = "XLN-";
 
@@ -104,6 +107,42 @@ export function dither(gray, method = "fs") {
   return out;
 }
 
+// 4 grey levels (XLN_FMT_GREY4, 30000 bytes): nearest level, error diffused as dither();
+// bit 0 of each level in the first 15000 bytes, bit 1 in the second. Same bytes as
+// tools/xln_images.py dither4() + pack_grey().
+export function dither4(gray, method = "fs") {
+  const a = Float64Array.from(gray);
+  const out = new Uint8Array(GREY_BYTES);
+  const taps = TAPS[method];
+  const L = GREY_LEVELS;
+  const bounds = [(L[0] + L[1]) / 2, (L[1] + L[2]) / 2, (L[2] + L[3]) / 2];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const old = a[y * W + x];
+      let q = 0;
+      while (q < 3 && old >= bounds[q]) q++;
+      const bit = 0x80 >> (x & 7), i = y * ROW + (x >> 3);
+      if (q & 1) out[i] |= bit;
+      if (q & 2) out[IMG_BYTES + i] |= bit;
+      if (!taps) continue;
+      const err = old - L[q];
+      if (!err) continue;
+      for (const [dy, dx, f] of taps) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && xx < W && yy < H) a[yy * W + xx] += err * f;
+      }
+    }
+  }
+  return out;
+}
+
+// Grey value (0..255) of pixel i (= y * W + x) of panel data, black/white or grey.
+export function pixelValue(data, i) {
+  const x = i % W, j = ((i / W) | 0) * ROW + (x >> 3), bit = 0x80 >> (x & 7);
+  if (data.length !== GREY_BYTES) return data[j] & bit ? 255 : 0;
+  return GREY_LEVELS[(data[j] & bit ? 1 : 0) | (data[IMG_BYTES + j] & bit ? 2 : 0)];
+}
+
 // ------------------------------------------------------------------ protocol
 export function startCommand(data) {
   const b = new Uint8Array(10);
@@ -111,7 +150,7 @@ export function startCommand(data) {
   b[0] = 0x01;
   v.setUint32(1, data.length, true);
   v.setUint32(5, crc32(data), true);
-  b[9] = FMT_BW;
+  b[9] = data.length === GREY_BYTES ? FMT_GREY4 : FMT_BW;
   return b;
 }
 

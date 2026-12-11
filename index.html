@@ -64,8 +64,15 @@
     <h2>1. Photo</h2>
     <input type="file" id="file" accept="image/*">
     <canvas id="prev" width="400" height="300"></canvas>
-    <p class="muted" id="hint">400 x 300 pixels, black and white. Drag the preview to move the photo.</p>
+    <p class="muted" id="hint">400 x 300 pixels, black and white or 4 grey levels. Drag the preview to move the photo.</p>
     <div class="grid">
+      <div>
+        <label for="colours">Colours</label>
+        <select id="colours">
+          <option value="bw">Black and white</option>
+          <option value="grey">4 grey levels</option>
+        </select>
+      </div>
       <div>
         <label for="fit">Fit</label>
         <select id="fit">
@@ -94,6 +101,9 @@
       <li>Hold a magnet to the tag (or put its batteries back in). It shows <b>UPLOAD MODE</b> and its name (XLN-....).</li>
       <li>Within 3 minutes, press the button and pick the tag.</li>
     </ol>
+    <p class="muted" id="greynote" hidden>A grey photo takes the space of two black and white
+      ones, so the tag erases its old photo when the upload starts. If the upload breaks off, the
+      tag shows NO IMAGE until the next upload (magnet, or batteries back in).</p>
     <button id="send" disabled>Connect and upload</button>
     <div class="bar"><div id="barfill"></div></div>
     <div class="stats" id="stats"></div>
@@ -147,11 +157,10 @@ function render() {
     wctx.restore();
     const gray = X.adjust(X.toGray(wctx.getImageData(0, 0, X.W, X.H).data),
                           Number($("contrast").value), Number($("brightness").value));
-    panel = X.dither(gray, $("dither").value);
+    panel = $("colours").value === "grey" ? X.dither4(gray, $("dither").value) : X.dither(gray, $("dither").value);
     const out = pctx.createImageData(X.W, X.H);
     for (let i = 0; i < X.W * X.H; i++) {
-      const white = panel[(i / X.W | 0) * X.ROW + ((i % X.W) >> 3)] & (0x80 >> (i % X.W & 7));
-      out.data.fill(white ? 255 : 0, 4 * i, 4 * i + 3);
+      out.data.fill(X.pixelValue(panel, i), 4 * i, 4 * i + 3);
       out.data[4 * i + 3] = 255;
     }
     pctx.putImageData(out, 0, 0);
@@ -174,7 +183,10 @@ $("file").addEventListener("change", () => {
   img.onerror = () => stats("This file cannot be read as a picture.", "bad");
   img.src = URL.createObjectURL(f);
 });
-for (const id of ["fit", "dither", "zoom", "contrast", "brightness"]) $(id).addEventListener("input", render);
+for (const id of ["colours", "fit", "dither", "zoom", "contrast", "brightness"]) $(id).addEventListener("input", render);
+$("colours").addEventListener("input", () => {
+  $("greynote").hidden = $("colours").value !== "grey";
+});
 $("rotate").addEventListener("click", () => { rotation = (rotation + 90) % 360; render(); });
 
 // Drag to move the photo (pan 0..1 in both directions).
@@ -230,7 +242,9 @@ $("send").addEventListener("click", async () => {
     log(`done (state ${X.STATE[st.state]})`);
   } catch (e) {
     if (e.name === "NotFoundError") stats("No tag chosen. Is the tag in upload mode (magnet or batteries back in)?", "bad");
-    else stats("Upload failed: " + e.message + ". The old photo stays on the tag.", "bad");
+    else stats("Upload failed: " + e.message + (data.length === X.GREY_BYTES
+      ? ". A grey upload erases the old photo first: try again in this window or the next one."
+      : ". The old photo stays on the tag."), "bad");
     log("error: " + e.message);
   } finally {
     // The tag closes the link itself after an upload; this only covers errors.
