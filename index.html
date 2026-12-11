@@ -91,7 +91,7 @@
   <div class="card">
     <h2>2. Send to the tag</h2>
     <ol>
-      <li>Hold a magnet to the tag. It shows <b>UPLOAD MODE</b> and its name (XLN-....).</li>
+      <li>Hold a magnet to the tag (or put its batteries back in). It shows <b>UPLOAD MODE</b> and its name (XLN-....).</li>
       <li>Within 3 minutes, press the button and pick the tag.</li>
     </ol>
     <button id="send" disabled>Connect and upload</button>
@@ -229,7 +229,7 @@ $("send").addEventListener("click", async () => {
           "The tag now draws the photo.", "good");
     log(`done (state ${X.STATE[st.state]})`);
   } catch (e) {
-    if (e.name === "NotFoundError") stats("No tag chosen. Is the tag in upload mode (magnet)?", "bad");
+    if (e.name === "NotFoundError") stats("No tag chosen. Is the tag in upload mode (magnet or batteries back in)?", "bad");
     else stats("Upload failed: " + e.message + ". The old photo stays on the tag.", "bad");
     log("error: " + e.message);
   } finally {
