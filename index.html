@@ -45,6 +45,9 @@
   pre#log { white-space: pre-wrap; font: 0.85rem/1.4 ui-monospace, Menlo, monospace; color: var(--muted);
     margin: 10px 0 0; max-height: 200px; overflow: auto; }
   ol { margin: 0; padding-left: 20px; }
+  label .val { font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; float: right; }
+  h3 { font-size: 0.95rem; margin: 16px 0 0; color: var(--muted); font-weight: 600; }
+  .buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
 </style>
 </head>
 <body>
@@ -88,22 +91,40 @@
           <option value="none">None (threshold)</option>
         </select>
       </div>
-      <div><label for="zoom">Zoom</label><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"></div>
-      <div><label for="contrast">Contrast</label><input type="range" id="contrast" min="0.5" max="2" step="0.05" value="1"></div>
-      <div><label for="brightness">Brightness</label><input type="range" id="brightness" min="0.5" max="1.6" step="0.05" value="1"></div>
+      <div><label for="zoom">Zoom <span class="val" id="v-zoom"></span></label><input type="range" id="zoom" min="1" max="4" step="0.05" value="1"></div>
       <div><button class="secondary" id="rotate" disabled>Rotate 90 deg</button></div>
+    </div>
+    <h3>Tone</h3>
+    <div class="grid">
+      <div><label for="contrast">Contrast <span class="val" id="v-contrast"></span></label><input type="range" id="contrast" min="0.5" max="2" step="0.05" value="1"></div>
+      <div><label for="brightness">Brightness <span class="val" id="v-brightness"></span></label><input type="range" id="brightness" min="0.5" max="1.6" step="0.05" value="1"></div>
+      <div><label for="black">Black point <span class="val" id="v-black"></span></label><input type="range" id="black" min="0" max="120" step="1" value="0"></div>
+      <div><label for="white">White point <span class="val" id="v-white"></span></label><input type="range" id="white" min="135" max="255" step="1" value="255"></div>
+      <div><label for="mid">Midtones <span class="val" id="v-mid"></span></label><input type="range" id="mid" min="0.5" max="2" step="0.05" value="1"></div>
+      <div><label for="sharpen">Sharpen <span class="val" id="v-sharpen"></span></label><input type="range" id="sharpen" min="0" max="2" step="0.1" value="0"></div>
+    </div>
+    <div class="grid" id="greytones" hidden>
+      <div><label for="dark">Dark grey tone <span class="val" id="v-dark"></span></label><input type="range" id="dark" min="30" max="140" step="1" value="85"></div>
+      <div><label for="light">Light grey tone <span class="val" id="v-light"></span></label><input type="range" id="light" min="115" max="225" step="1" value="170"></div>
+    </div>
+    <p class="muted" id="greytonesnote" hidden>The grey tones tell the dithering how dark the tag's two
+      greys really are (0 = black, 255 = white). If the photo on the tag looks darker than the
+      preview, raise them; if lighter, lower them.</p>
+    <div class="buttons">
+      <button class="secondary" id="auto" disabled>Auto black and white points</button>
+      <button class="secondary" id="reset">Reset tone</button>
     </div>
   </div>
 
   <div class="card">
     <h2>2. Send to the tag</h2>
     <ol>
-      <li>Hold a magnet to the tag (or put its batteries back in). It shows <b>UPLOAD MODE</b> and its name (XLN-....).</li>
+      <li>Hold your phone or a magnet close to the tag (or put its batteries back in). It shows <b>UPLOAD MODE</b> and its name (XLN-....).</li>
       <li>Within 3 minutes, press the button and pick the tag.</li>
     </ol>
     <p class="muted" id="greynote" hidden>A grey photo takes the space of two black and white
       ones, so the tag erases its old photo when the upload starts. If the upload breaks off, the
-      tag shows NO IMAGE until the next upload (magnet, or batteries back in).</p>
+      tag shows NO IMAGE until the next upload (phone or magnet close, or batteries back in).</p>
     <button id="send" disabled>Connect and upload</button>
     <div class="bar"><div id="barfill"></div></div>
     <div class="stats" id="stats"></div>
@@ -125,6 +146,24 @@ work.width = X.W; work.height = X.H;
 const wctx = work.getContext("2d", { willReadFrequently: true });
 
 let photo = null, rotation = 0, panX = 0.5, panY = 0.5, panel = null, busy = false, queued = false;
+let lastGray = null;    // after sharpening, before the tone sliders (for "Auto")
+const SLIDERS = ["zoom", "contrast", "brightness", "black", "white", "mid", "sharpen", "dark", "light"];
+const DEFAULTS = Object.fromEntries(SLIDERS.map((id) => [id, $(id).value]));
+const num = (id) => Number($(id).value);
+
+function showValues() {
+  for (const id of SLIDERS) $("v-" + id).textContent = $(id).value;
+  const grey = $("colours").value === "grey";
+  $("greytones").hidden = !grey;
+  $("greytonesnote").hidden = !grey;
+  $("greynote").hidden = !grey;
+}
+
+// The tag's grey levels as the dithering sees them (dark below light, at least 10 apart).
+function greyLevels() {
+  const dark = num("dark"), light = Math.max(num("light"), dark + 10);
+  return [0, dark, light, 255];
+}
 
 if (!navigator.bluetooth) $("nosupport").hidden = false;
 
@@ -155,12 +194,14 @@ function render() {
     const dw = rot ? p.dh : p.dw, dh = rot ? p.dw : p.dh;
     wctx.drawImage(photo, -dw / 2, -dh / 2, dw, dh);
     wctx.restore();
-    const gray = X.adjust(X.toGray(wctx.getImageData(0, 0, X.W, X.H).data),
-                          Number($("contrast").value), Number($("brightness").value));
-    panel = $("colours").value === "grey" ? X.dither4(gray, $("dither").value) : X.dither(gray, $("dither").value);
+    lastGray = X.sharpen(X.toGray(wctx.getImageData(0, 0, X.W, X.H).data), num("sharpen"));
+    const gray = X.adjust(X.levels(lastGray, num("black"), num("white"), num("mid")),
+                          num("contrast"), num("brightness"));
+    const lv = greyLevels();
+    panel = $("colours").value === "grey" ? X.dither4(gray, $("dither").value, lv) : X.dither(gray, $("dither").value);
     const out = pctx.createImageData(X.W, X.H);
     for (let i = 0; i < X.W * X.H; i++) {
-      out.data.fill(X.pixelValue(panel, i), 4 * i, 4 * i + 3);
+      out.data.fill(X.pixelValue(panel, i, lv), 4 * i, 4 * i + 3);
       out.data[4 * i + 3] = 255;
     }
     pctx.putImageData(out, 0, 0);
@@ -176,6 +217,7 @@ $("file").addEventListener("change", () => {
   img.onload = () => {
     photo = img; rotation = 0; panX = panY = 0.5;
     $("rotate").disabled = false;
+    $("auto").disabled = false;
     $("send").disabled = !navigator.bluetooth;
     $("hint").textContent = `${img.width} x ${img.height} photo. Drag the preview to move it.`;
     render();
@@ -183,10 +225,23 @@ $("file").addEventListener("change", () => {
   img.onerror = () => stats("This file cannot be read as a picture.", "bad");
   img.src = URL.createObjectURL(f);
 });
-for (const id of ["colours", "fit", "dither", "zoom", "contrast", "brightness"]) $(id).addEventListener("input", render);
-$("colours").addEventListener("input", () => {
-  $("greynote").hidden = $("colours").value !== "grey";
+for (const id of ["colours", "fit", "dither", ...SLIDERS]) {
+  $(id).addEventListener("input", () => { showValues(); render(); });
+}
+$("auto").addEventListener("click", () => {
+  if (!lastGray) return;
+  const a = X.autoLevels(lastGray);
+  $("black").value = Math.min(a.black, Number($("black").max));
+  $("white").value = Math.max(a.white, Number($("white").min));
+  showValues();
+  render();
 });
+$("reset").addEventListener("click", () => {
+  for (const id of SLIDERS) if (id !== "zoom") $(id).value = DEFAULTS[id];
+  showValues();
+  render();
+});
+showValues();
 $("rotate").addEventListener("click", () => { rotation = (rotation + 90) % 360; render(); });
 
 // Drag to move the photo (pan 0..1 in both directions).
@@ -241,7 +296,7 @@ $("send").addEventListener("click", async () => {
           "The tag now draws the photo.", "good");
     log(`done (state ${X.STATE[st.state]})`);
   } catch (e) {
-    if (e.name === "NotFoundError") stats("No tag chosen. Is the tag in upload mode (magnet or batteries back in)?", "bad");
+    if (e.name === "NotFoundError") stats("No tag chosen. Is the tag in upload mode (phone or magnet close, or batteries back in)?", "bad");
     else stats("Upload failed: " + e.message + (data.length === X.GREY_BYTES
       ? ". A grey upload erases the old photo first: try again in this window or the next one."
       : ". The old photo stays on the tag."), "bad");

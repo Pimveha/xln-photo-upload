@@ -79,6 +79,54 @@ export function adjust(gray, contrast, brightness) {
   return out;
 }
 
+// Sharpen (unsharp mask with a 3 x 3 box blur): v + amount * (v - blur), clamped. amount 0
+// returns the input unchanged.
+export function sharpen(gray, amount) {
+  if (!amount) return gray;
+  const out = new Float64Array(gray.length);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let sum = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= H) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= W) continue;
+          sum += gray[yy * W + xx]; n++;
+        }
+      }
+      const v = gray[y * W + x], r = v + amount * (v - sum / n);
+      out[y * W + x] = r < 0 ? 0 : r > 255 ? 255 : r;
+    }
+  }
+  return out;
+}
+
+// Levels: values at or below `black` become 0, at or above `white` 255, the rest stretched in
+// between with gamma `mid` (above 1 brightens the middle tones). Defaults return the input.
+export function levels(gray, black = 0, white = 255, mid = 1) {
+  if (black === 0 && white === 255 && mid === 1) return gray;
+  const span = Math.max(1, white - black), inv = 1 / mid;
+  const out = new Float64Array(gray.length);
+  for (let i = 0; i < gray.length; i++) {
+    const t = (gray[i] - black) / span;
+    out[i] = t <= 0 ? 0 : t >= 1 ? 255 : 255 * Math.pow(t, inv);
+  }
+  return out;
+}
+
+// Black and white points that clip `clip` of the pixels at each end (for an "Auto" button).
+export function autoLevels(gray, clip = 0.005) {
+  const hist = new Uint32Array(256);
+  for (const v of gray) hist[Math.max(0, Math.min(255, Math.round(v)))]++;
+  const limit = gray.length * clip;
+  let black = 0, white = 255, n = 0;
+  for (; black < 254; black++) { n += hist[black]; if (n > limit) break; }
+  for (n = 0; white > black + 1; white--) { n += hist[white]; if (n > limit) break; }
+  return { black, white };
+}
+
 const TAPS = {
   fs: [[0, 1, 7 / 16], [1, -1, 3 / 16], [1, 0, 5 / 16], [1, 1, 1 / 16]],
   atkinson: [[0, 1, 1 / 8], [0, 2, 1 / 8], [1, -1, 1 / 8], [1, 0, 1 / 8], [1, 1, 1 / 8], [2, 0, 1 / 8]],
@@ -110,11 +158,13 @@ export function dither(gray, method = "fs") {
 // 4 grey levels (XLN_FMT_GREY4, 30000 bytes): nearest level, error diffused as dither();
 // bit 0 of each level in the first 15000 bytes, bit 1 in the second. Same bytes as
 // tools/xln_images.py dither4() + pack_grey().
-export function dither4(gray, method = "fs") {
+// `levels`: the grey value each panel level stands for (default GREY_LEVELS); the page's grey
+// tone sliders move the two middle ones.
+export function dither4(gray, method = "fs", levels = GREY_LEVELS) {
   const a = Float64Array.from(gray);
   const out = new Uint8Array(GREY_BYTES);
   const taps = TAPS[method];
-  const L = GREY_LEVELS;
+  const L = levels;
   const bounds = [(L[0] + L[1]) / 2, (L[1] + L[2]) / 2, (L[2] + L[3]) / 2];
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
@@ -137,10 +187,10 @@ export function dither4(gray, method = "fs") {
 }
 
 // Grey value (0..255) of pixel i (= y * W + x) of panel data, black/white or grey.
-export function pixelValue(data, i) {
+export function pixelValue(data, i, levels = GREY_LEVELS) {
   const x = i % W, j = ((i / W) | 0) * ROW + (x >> 3), bit = 0x80 >> (x & 7);
   if (data.length !== GREY_BYTES) return data[j] & bit ? 255 : 0;
-  return GREY_LEVELS[(data[j] & bit ? 1 : 0) | (data[IMG_BYTES + j] & bit ? 2 : 0)];
+  return levels[(data[j] & bit ? 1 : 0) | (data[IMG_BYTES + j] & bit ? 2 : 0)];
 }
 
 // ------------------------------------------------------------------ protocol
